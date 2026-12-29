@@ -1,0 +1,28 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+local.properties
+*.keystore
+*.jks
+*.apk
+*.aab
+*.ap_
+
+# Node.js
+node_modules/
+npm-debug.log*
+
+# Flutter / Dart
+.dart_tool/
+.packages
+squadmic_flutter/build/
+squadmic_flutter/pubspec.lock
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+*.log

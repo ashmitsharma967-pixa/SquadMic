@@ -1,0 +1,19 @@
+name: squadmic_cross
+description: Ultra-light cross-platform gaming voice chat app for Windows, Android, iOS, and macOS (zero sign-in, up to 8 peers, automatic host migration, zero audio file saving).
+publish_to: none
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  test: ^1.25.0
+
+flutter:
+  uses-material-design: false

@@ -1,0 +1,16 @@
+{
+  "name": "squadmic-signaling-server",
+  "version": "1.0.0",
+  "description": "Ultra-lightweight ephemeral WebSocket signaling server for SquadMic (max 8 peers per party, zero auth, automatic host migration).",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

@@ -1,0 +1,53 @@
+name: SquadMic Multi-Platform CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  server-and-privacy-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test signaling server & security regressions
+        working-directory: signaling-server
+        run: |
+          npm ci
+          npm test
+      - name: Audit zero audio file saving & zero data-leak settings across repo
+        run: |
+          ! grep -rnE "FileOutputStream|FileWriter|RandomAccessFile|openFileOutput|startAudioRecording|startRtcEventLog|writeAsBytes|writeAsString|openWrite|createWriteStream|appendFile|writeFileSync|IOSink|MediaRecorder\(|Files\.write|ObjectOutputStream|PrintWriter|usesCleartextTraffic=\"true\"|allowBackup=\"true\"|NSAllowsArbitraryLoads" app/src/main squadmic_flutter/lib squadmic_flutter/ios squadmic_flutter/macos signaling-server/server.js
+
+  cross-platform-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.27.x"
+          channel: stable
+      - name: Run Flutter pub get, analyzer, and core verification
+        working-directory: squadmic_flutter
+        run: |
+          flutter pub get
+          dart analyze lib/ test/
+          dart run test/verify_core.dart
+
+  android-native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Install Android 35 SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Run Android unit tests & build ABI-split debug/release APKs
+        run: |
+          gradle testDebugUnitTest assembleDebug assembleRelease --no-daemon

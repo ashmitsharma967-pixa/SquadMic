@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SquadMic</string>
+    <string name="notification_channel_name">Voice Party</string>
+    <string name="notification_channel_desc">Keeps voice chat running while you play games</string>
+</resources>
