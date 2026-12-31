@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:paddingVertical="4dp">
+    android:paddingVertical="5dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -17,13 +18,14 @@
             android:layout_height="9dp"
             android:background="@drawable/dot_idle" />
 
-        <TextView
+        <ImageView
             android:id="@+id/overlay_member_crown"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="5dp"
-            android:text="👑"
-            android:textSize="11sp"
+            android:layout_width="13dp"
+            android:layout_height="13dp"
+            android:layout_marginStart="6dp"
+            android:contentDescription="Host"
+            android:src="@drawable/ic_crown"
+            app:tint="@color/warn_amber"
             android:visibility="gone" />
 
         <TextView
@@ -44,7 +46,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginEnd="6dp"
-            android:textColor="@color/text_secondary"
+            android:textColor="@color/text_muted"
             android:textSize="10sp" />
 
         <TextView
@@ -52,10 +54,12 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_pill_danger"
-            android:minHeight="28dp"
+            android:clickable="true"
+            android:focusable="true"
             android:gravity="center"
+            android:minHeight="28dp"
             android:paddingHorizontal="9dp"
-            android:paddingVertical="4dp"
+            android:paddingVertical="3dp"
             android:text="Kick"
             android:textColor="@color/danger_red"
             android:textSize="10sp"
@@ -66,7 +70,7 @@
     <SeekBar
         android:id="@+id/overlay_member_volume"
         android:layout_width="match_parent"
-        android:layout_height="28dp"
+        android:layout_height="26dp"
         android:layout_marginStart="10dp"
         android:max="200"
         android:progress="100"

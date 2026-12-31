@@ -157,15 +157,21 @@ class LanSignalingClient(
         )
 
         ioPool.execute {
-            try {
+            val snapshot = try {
                 startHostServer()
                 startHostBeacon()
-                listener.onPartyJoined(selfPeerId, buildSnapshot())
+                buildSnapshot()
             } catch (e: Exception) {
                 isHostRole = false
                 inParty = false
-                listener.onError("SERVER_BIND_FAILED", "Could not start LAN party hub: ${e.message}")
+                beaconFuture?.cancel(true)
+                beaconFuture = null
+                runCatching { serverSocket?.close() }
+                serverSocket = null
+                listener.onError("SERVER_BIND_FAILED", "Could not start LAN party hub: ${e.message ?: e.javaClass.simpleName}")
+                return@execute
             }
+            listener.onPartyJoined(selfPeerId, snapshot)
         }
     }
 
@@ -337,9 +343,21 @@ class LanSignalingClient(
 
     private fun startHostServer() {
         runCatching { serverSocket?.close() }
-        val ss = ServerSocket()
-        ss.reuseAddress = true
-        ss.bind(InetSocketAddress(activeTcpPort))
+        var bound: ServerSocket? = null
+        var lastError: Exception? = null
+        repeat(4) { attempt ->
+            if (bound != null) return@repeat
+            try {
+                bound = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(activeTcpPort))
+                }
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt < 3) runCatching { Thread.sleep(120) }
+            }
+        }
+        val ss = bound ?: throw (lastError ?: IllegalStateException("Port $activeTcpPort busy"))
         serverSocket = ss
 
         ioPool.execute {
@@ -931,12 +949,20 @@ class LanSignalingClient(
                 multicastLock = lock
             }
             if (!running.get()) return@execute
-            val sock = runCatching {
-                DatagramSocket(null).apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress(LAN_DISCOVERY_PORT))
+            var boundSock: DatagramSocket? = null
+            repeat(3) { attempt ->
+                if (boundSock != null || !running.get()) return@repeat
+                boundSock = runCatching {
+                    DatagramSocket(null).apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(LAN_DISCOVERY_PORT))
+                    }
+                }.getOrNull()
+                if (boundSock == null && attempt < 2 && running.get()) {
+                    runCatching { Thread.sleep(100) }
                 }
-            }.getOrNull() ?: return@execute
+            }
+            val sock = boundSock ?: return@execute
             if (!running.get()) {
                 runCatching { sock.close() }
                 return@execute

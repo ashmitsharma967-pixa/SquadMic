@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="wrap_content"
     android:layout_height="wrap_content">
 
-    <!-- Collapsed draggable bubble -->
+    <!-- Collapsed draggable floating bubble -->
     <FrameLayout
         android:id="@+id/overlay_bubble"
         android:layout_width="56dp"
         android:layout_height="56dp"
+        android:contentDescription="SquadMic HUD bubble. Tap to open, double-tap to mute."
         android:visibility="visible">
 
         <LinearLayout
@@ -19,20 +21,22 @@
             android:gravity="center"
             android:orientation="vertical">
 
-            <TextView
+            <ImageView
                 android:id="@+id/overlay_bubble_icon"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="🎧"
-                android:textSize="17sp" />
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:contentDescription="Mic status"
+                android:src="@drawable/ic_headset"
+                app:tint="@color/text_primary" />
 
             <TextView
                 android:id="@+id/overlay_bubble_count"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
                 android:text="1/8"
                 android:textColor="@color/text_primary"
-                android:textSize="9sp"
+                android:textSize="10sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </FrameLayout>
@@ -44,7 +48,7 @@
         android:layout_height="wrap_content"
         android:background="@drawable/bg_overlay_panel"
         android:orientation="vertical"
-        android:padding="12dp"
+        android:padding="13dp"
         android:visibility="gone">
 
         <!-- Header -->
@@ -60,8 +64,8 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/bg_pill_active"
                 android:paddingHorizontal="7dp"
-                android:paddingVertical="2dp"
-                android:text="NET"
+                android:paddingVertical="3dp"
+                android:text="LAN"
                 android:textColor="@color/accent_green"
                 android:textSize="10sp"
                 android:textStyle="bold" />
@@ -73,6 +77,7 @@
                 android:layout_marginStart="8dp"
                 android:layout_weight="1"
                 android:ellipsize="end"
+                android:fontFamily="monospace"
                 android:letterSpacing="0.14"
                 android:maxLines="1"
                 android:text="------"
@@ -84,42 +89,42 @@
                 android:id="@+id/overlay_btn_lock"
                 android:layout_width="34dp"
                 android:layout_height="34dp"
-                android:background="@android:color/transparent"
+                android:background="@drawable/bg_icon_ripple"
                 android:contentDescription="Lock party"
-                android:src="@android:drawable/ic_lock_idle_lock"
-                android:tint="@color/warn_amber"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_unlock"
+                app:tint="@color/warn_amber"
                 android:visibility="gone" />
 
-            <TextView
+            <ImageButton
                 android:id="@+id/overlay_btn_open"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="32dp"
-                android:minHeight="32dp"
-                android:gravity="center"
-                android:text="↗"
-                android:textColor="@color/text_secondary"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_icon_ripple"
+                android:contentDescription="Open SquadMic"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_open"
+                app:tint="@color/text_secondary" />
 
-            <TextView
+            <ImageButton
                 android:id="@+id/overlay_btn_collapse"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="32dp"
-                android:minHeight="32dp"
-                android:gravity="center"
-                android:text="✕"
-                android:textColor="@color/text_secondary"
-                android:textSize="15sp"
-                android:textStyle="bold" />
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_icon_ripple"
+                android:contentDescription="Minimize HUD"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_close"
+                app:tint="@color/text_secondary" />
         </LinearLayout>
 
         <TextView
             android:id="@+id/overlay_status_text"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="6dp"
             android:textColor="@color/warn_amber"
             android:textSize="11sp"
             android:visibility="gone" />
@@ -134,10 +139,16 @@
             <TextView
                 android:id="@+id/overlay_btn_mute"
                 android:layout_width="0dp"
-                android:layout_height="34dp"
+                android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:background="@drawable/bg_pill_neutral"
+                android:clickable="true"
+                android:ellipsize="end"
+                android:focusable="true"
                 android:gravity="center"
+                android:maxLines="1"
+                android:minHeight="38dp"
+                android:paddingHorizontal="6dp"
                 android:text="Mute"
                 android:textColor="@color/text_primary"
                 android:textSize="12sp"
@@ -146,11 +157,17 @@
             <TextView
                 android:id="@+id/overlay_btn_deafen"
                 android:layout_width="0dp"
-                android:layout_height="34dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
-                android:layout_weight="1"
+                android:layout_weight="1.15"
                 android:background="@drawable/bg_pill_neutral"
+                android:clickable="true"
+                android:ellipsize="end"
+                android:focusable="true"
                 android:gravity="center"
+                android:maxLines="1"
+                android:minHeight="38dp"
+                android:paddingHorizontal="6dp"
                 android:text="Deafen"
                 android:textColor="@color/text_primary"
                 android:textSize="12sp"
@@ -159,11 +176,17 @@
             <TextView
                 android:id="@+id/overlay_btn_leave"
                 android:layout_width="0dp"
-                android:layout_height="34dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
-                android:layout_weight="0.9"
+                android:layout_weight="0.85"
                 android:background="@drawable/bg_pill_danger"
+                android:clickable="true"
+                android:ellipsize="end"
+                android:focusable="true"
                 android:gravity="center"
+                android:maxLines="1"
+                android:minHeight="38dp"
+                android:paddingHorizontal="6dp"
                 android:text="Leave"
                 android:textColor="@color/danger_red"
                 android:textSize="12sp"
@@ -181,7 +204,8 @@
             android:id="@+id/overlay_member_scroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp">
+            android:layout_marginTop="8dp"
+            android:overScrollMode="never">
 
             <LinearLayout
                 android:id="@+id/overlay_member_list"
@@ -189,15 +213,6 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
         </ScrollView>
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:gravity="center"
-            android:text="Tap code to copy • Double-tap bubble to mute"
-            android:textColor="@color/text_secondary"
-            android:textSize="9sp" />
     </LinearLayout>
 
 </FrameLayout>

@@ -4,13 +4,15 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
-import android.widget.LinearLayout
+import android.view.inputmethod.EditorInfo
+import android.widget.ImageView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -19,6 +21,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.ImageViewCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -38,11 +41,28 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
-    private var selectedMode: ConnectionMode = ConnectionMode.INTERNET
-    private var pendingAction: (() -> Unit)? = null
+    private var selectedMode: ConnectionMode = ConnectionMode.LAN
+
+    // Persisted across Activity recreation during runtime permission dialogs
+    private var pendingCommandType: String? = null
+    private var pendingMode: String? = null
+    private var pendingName: String? = null
+    private var pendingUrl: String? = null
+    private var pendingCode: String? = null
+    private var pendingHostIp: String? = null
+
     private val rowViewsByPeer = mutableMapOf<String, View>()
     private val trackingVolumePeers = mutableSetOf<String>()
     private var lastLanKey = ""
+
+    private val avatarColors = intArrayOf(
+        R.color.avatar_bg_1,
+        R.color.avatar_bg_2,
+        R.color.avatar_bg_3,
+        R.color.avatar_bg_4,
+        R.color.avatar_bg_5,
+        R.color.avatar_bg_6
+    )
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -50,11 +70,11 @@ class MainActivity : AppCompatActivity() {
         val micGranted = results[Manifest.permission.RECORD_AUDIO]
             ?: (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         if (micGranted) {
-            pendingAction?.invoke()
+            dispatchPendingCommand()
         } else {
+            clearPendingCommand()
             Toast.makeText(this, "Microphone permission is required for voice chat.", Toast.LENGTH_LONG).show()
         }
-        pendingAction = null
     }
 
     private val overlaySettingsLauncher = registerForActivityResult(
@@ -70,6 +90,15 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        if (savedInstanceState != null) {
+            pendingCommandType = savedInstanceState.getString(STATE_PENDING_CMD)
+            pendingMode = savedInstanceState.getString(STATE_PENDING_MODE)
+            pendingName = savedInstanceState.getString(STATE_PENDING_NAME)
+            pendingUrl = savedInstanceState.getString(STATE_PENDING_URL)
+            pendingCode = savedInstanceState.getString(STATE_PENDING_CODE)
+            pendingHostIp = savedInstanceState.getString(STATE_PENDING_HOST_IP)
+        }
 
         // Android 15 edge-to-edge WindowInsets support
         val basePad = (18 * resources.displayMetrics.density).toInt()
@@ -89,7 +118,7 @@ class MainActivity : AppCompatActivity() {
         binding.etServerUrl.setText(AppPrefs.getServerUrl(this))
         selectedMode = runCatching {
             ConnectionMode.valueOf(AppPrefs.getLastMode(this))
-        }.getOrDefault(ConnectionMode.INTERNET)
+        }.getOrDefault(ConnectionMode.LAN)
 
         setupClicks()
         applyModeSelection()
@@ -102,17 +131,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_PENDING_CMD, pendingCommandType)
+        outState.putString(STATE_PENDING_MODE, pendingMode)
+        outState.putString(STATE_PENDING_NAME, pendingName)
+        outState.putString(STATE_PENDING_URL, pendingUrl)
+        outState.putString(STATE_PENDING_CODE, pendingCode)
+        outState.putString(STATE_PENDING_HOST_IP, pendingHostIp)
+    }
+
     override fun onResume() {
         super.onResume()
         updateOverlayPermissionChip()
-        if (selectedMode == ConnectionMode.LAN && !PartyStore.state.value.isInParty) {
+        val status = PartyStore.state.value.status
+        val canScan = status == ConnectionStatus.IDLE || status == ConnectionStatus.ERROR
+        if (selectedMode == ConnectionMode.LAN && canScan) {
             VoiceChatService.sendAction(this, VoiceChatService.ACTION_START_LAN_SCAN)
         }
     }
 
     override fun onPause() {
         super.onPause()
-        if (!PartyStore.state.value.isInParty) {
+        val status = PartyStore.state.value.status
+        if (status == ConnectionStatus.IDLE || status == ConnectionStatus.ERROR) {
             VoiceChatService.sendAction(this, VoiceChatService.ACTION_STOP_LAN_SCAN)
         }
     }
@@ -124,7 +166,18 @@ class MainActivity : AppCompatActivity() {
             } else if (PartyStore.state.value.isInParty) {
                 VoiceChatService.sendAction(this, VoiceChatService.ACTION_TOGGLE_OVERLAY)
             } else {
-                Toast.makeText(this, "Overlay ready! It will appear automatically in-party.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "HUD ready. It appears automatically when you join a party.", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnModeLan.setOnClickListener {
+            if (PartyStore.state.value.status == ConnectionStatus.CONNECTING) return@setOnClickListener
+            selectedMode = ConnectionMode.LAN
+            AppPrefs.setLastMode(this, selectedMode.name)
+            applyModeSelection()
+            val status = PartyStore.state.value.status
+            if (status == ConnectionStatus.IDLE || status == ConnectionStatus.ERROR) {
+                VoiceChatService.sendAction(this, VoiceChatService.ACTION_START_LAN_SCAN)
             }
         }
 
@@ -136,37 +189,34 @@ class MainActivity : AppCompatActivity() {
             applyModeSelection()
         }
 
-        binding.btnModeLan.setOnClickListener {
-            if (PartyStore.state.value.status == ConnectionStatus.CONNECTING) return@setOnClickListener
-            selectedMode = ConnectionMode.LAN
-            AppPrefs.setLastMode(this, selectedMode.name)
-            applyModeSelection()
-            if (!PartyStore.state.value.isInParty) {
-                VoiceChatService.sendAction(this, VoiceChatService.ACTION_START_LAN_SCAN)
-            }
-        }
-
         binding.btnHostParty.setOnClickListener {
             if (PartyStore.state.value.status == ConnectionStatus.CONNECTING) return@setOnClickListener
             val name = saveAndGetDisplayName()
             val url = saveAndGetServerUrl()
-            ensurePermissionsAndRun {
-                VoiceChatService.sendAction(this, VoiceChatService.ACTION_CREATE_PARTY) {
-                    putExtra(VoiceChatService.EXTRA_MODE, selectedMode.name)
-                    putExtra(VoiceChatService.EXTRA_DISPLAY_NAME, name)
-                    putExtra(VoiceChatService.EXTRA_SERVER_URL, url)
-                }
-            }
-        }
-
-        binding.btnJoinParty.setOnClickListener {
-            if (PartyStore.state.value.status == ConnectionStatus.CONNECTING) return@setOnClickListener
-            val code = AppPrefs.normalizeCode(binding.etPartyCode.text.toString())
-            if (code.length < 4) {
-                Toast.makeText(this, "Enter the party code first.", Toast.LENGTH_SHORT).show()
+            if (selectedMode == ConnectionMode.INTERNET && url.isBlank()) {
+                binding.etServerUrl.requestFocus()
+                Toast.makeText(this, "Enter a wss:// server URL, or switch to Offline LAN.", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
-            joinParty(code, preferredHostIp = null)
+            scheduleCommand(
+                type = VoiceChatService.ACTION_CREATE_PARTY,
+                mode = selectedMode,
+                name = name,
+                url = url,
+                code = null,
+                hostIp = null
+            )
+        }
+
+        binding.btnJoinParty.setOnClickListener { triggerJoinFromInput() }
+
+        binding.etPartyCode.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
+                triggerJoinFromInput()
+                true
+            } else {
+                false
+            }
         }
 
         binding.cardPartyCode.setOnClickListener {
@@ -198,20 +248,97 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun triggerJoinFromInput() {
+        if (PartyStore.state.value.status == ConnectionStatus.CONNECTING) return
+        val code = AppPrefs.normalizeCode(binding.etPartyCode.text.toString())
+        if (code.length < 4) {
+            binding.etPartyCode.requestFocus()
+            Toast.makeText(this, "Enter the party code first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        joinParty(code, preferredHostIp = null)
+    }
+
     private fun joinParty(code: String, preferredHostIp: String?) {
         val name = saveAndGetDisplayName()
         val url = saveAndGetServerUrl()
-        ensurePermissionsAndRun {
-            VoiceChatService.sendAction(this, VoiceChatService.ACTION_JOIN_PARTY) {
-                putExtra(VoiceChatService.EXTRA_MODE, selectedMode.name)
-                putExtra(VoiceChatService.EXTRA_DISPLAY_NAME, name)
-                putExtra(VoiceChatService.EXTRA_SERVER_URL, url)
-                putExtra(VoiceChatService.EXTRA_PARTY_CODE, code)
-                if (preferredHostIp != null) {
-                    putExtra(VoiceChatService.EXTRA_LAN_HOST_IP, preferredHostIp)
-                }
-            }
+        if (selectedMode == ConnectionMode.INTERNET && url.isBlank()) {
+            binding.etServerUrl.requestFocus()
+            Toast.makeText(this, "Enter a wss:// server URL, or switch to Offline LAN.", Toast.LENGTH_LONG).show()
+            return
         }
+        scheduleCommand(
+            type = VoiceChatService.ACTION_JOIN_PARTY,
+            mode = selectedMode,
+            name = name,
+            url = url,
+            code = code,
+            hostIp = preferredHostIp
+        )
+    }
+
+    private fun scheduleCommand(
+        type: String,
+        mode: ConnectionMode,
+        name: String,
+        url: String,
+        code: String?,
+        hostIp: String?
+    ) {
+        pendingCommandType = type
+        pendingMode = mode.name
+        pendingName = name
+        pendingUrl = url
+        pendingCode = code
+        pendingHostIp = hostIp
+
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+
+        if (needed.isEmpty()) {
+            dispatchPendingCommand()
+        } else {
+            permissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    private fun dispatchPendingCommand() {
+        val action = pendingCommandType ?: return
+        val mode = pendingMode ?: selectedMode.name
+        val name = pendingName ?: AppPrefs.getDisplayName(this)
+        val url = pendingUrl ?: AppPrefs.getServerUrl(this)
+        val code = pendingCode
+        val hostIp = pendingHostIp
+        clearPendingCommand()
+
+        VoiceChatService.sendAction(this, action) {
+            putExtra(VoiceChatService.EXTRA_MODE, mode)
+            putExtra(VoiceChatService.EXTRA_DISPLAY_NAME, name)
+            putExtra(VoiceChatService.EXTRA_SERVER_URL, url)
+            if (code != null) putExtra(VoiceChatService.EXTRA_PARTY_CODE, code)
+            if (hostIp != null) putExtra(VoiceChatService.EXTRA_LAN_HOST_IP, hostIp)
+        }
+    }
+
+    private fun clearPendingCommand() {
+        pendingCommandType = null
+        pendingMode = null
+        pendingName = null
+        pendingUrl = null
+        pendingCode = null
+        pendingHostIp = null
     }
 
     private fun saveAndGetDisplayName(): String {
@@ -222,19 +349,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveAndGetServerUrl(): String {
-        val url = binding.etServerUrl.text.toString().trim().ifEmpty { AppPrefs.getServerUrl(this) }
+        val url = binding.etServerUrl.text.toString().trim()
         AppPrefs.setServerUrl(this, url)
-        binding.etServerUrl.setText(url)
         return url
     }
 
     private fun applyModeSelection() {
         val isLan = selectedMode == ConnectionMode.LAN
-        binding.btnModeInternet.setBackgroundResource(if (isLan) R.drawable.bg_pill_neutral else R.drawable.bg_pill_active)
-        binding.btnModeInternet.setTextColor(ContextCompat.getColor(this, if (isLan) R.color.text_secondary else R.color.accent_green))
+        val activeColor = ContextCompat.getColor(this, R.color.accent_green)
+        val mutedColor = ContextCompat.getColor(this, R.color.text_secondary)
 
-        binding.btnModeLan.setBackgroundResource(if (isLan) R.drawable.bg_pill_active else R.drawable.bg_pill_neutral)
-        binding.btnModeLan.setTextColor(ContextCompat.getColor(this, if (isLan) R.color.accent_green else R.color.text_secondary))
+        binding.btnModeLan.setBackgroundResource(if (isLan) R.drawable.bg_pill_active else android.R.color.transparent)
+        binding.tvModeLanLabel.setTextColor(if (isLan) activeColor else mutedColor)
+        tintIcon(binding.ivModeLanIcon, if (isLan) activeColor else mutedColor)
+
+        binding.btnModeInternet.setBackgroundResource(if (isLan) android.R.color.transparent else R.drawable.bg_pill_active)
+        binding.tvModeInternetLabel.setTextColor(if (isLan) mutedColor else activeColor)
+        tintIcon(binding.ivModeInternetIcon, if (isLan) mutedColor else activeColor)
+
+        binding.tvModeHint.text = if (isLan) {
+            "No server needed • Share same Wi-Fi or Hotspot"
+        } else {
+            "Internet WebRTC mode • Requires your wss:// server"
+        }
 
         binding.layoutServerUrl.visibility = if (isLan) View.GONE else View.VISIBLE
         binding.layoutLanDiscovery.visibility = if (isLan) View.VISIBLE else View.GONE
@@ -249,45 +386,74 @@ class MainActivity : AppCompatActivity() {
         if (!state.statusMessage.isNullOrBlank()) {
             binding.tvStatusBanner.visibility = View.VISIBLE
             binding.tvStatusBanner.text = state.statusMessage
+            binding.tvStatusBanner.setBackgroundResource(
+                if (state.isErrorStatus) R.drawable.bg_banner_error else R.drawable.bg_banner_warn
+            )
+            binding.tvStatusBanner.setTextColor(
+                ContextCompat.getColor(this, if (state.isErrorStatus) R.color.danger_red else R.color.warn_amber)
+            )
         } else {
             binding.tvStatusBanner.visibility = View.GONE
+        }
+
+        if (showParty && !state.voiceWarning.isNullOrBlank()) {
+            binding.tvVoiceWarning.visibility = View.VISIBLE
+            binding.tvVoiceWarning.text = state.voiceWarning
+        } else {
+            binding.tvVoiceWarning.visibility = View.GONE
         }
 
         if (!showParty) {
             renderDiscoveredLanParties(state.discoveredLanParties, isConnecting)
             binding.btnHostParty.isEnabled = !isConnecting
             binding.btnJoinParty.isEnabled = !isConnecting
-            binding.btnHostParty.alpha = if (isConnecting) 0.6f else 1.0f
-            binding.btnHostParty.text = if (isConnecting) "Connecting…" else "Host New Party"
+            binding.btnHostParty.alpha = if (isConnecting) 0.65f else 1.0f
+            binding.btnJoinParty.alpha = if (isConnecting) 0.65f else 1.0f
+            binding.btnHostParty.text = if (isConnecting) "Starting Party…" else "Host New Party"
             return
         }
+
+        val green = ContextCompat.getColor(this, R.color.accent_green)
+        val red = ContextCompat.getColor(this, R.color.danger_red)
+        val primary = ContextCompat.getColor(this, R.color.text_primary)
 
         binding.tvActiveMode.text = if (state.mode == ConnectionMode.LAN) "OFFLINE LAN" else "INTERNET"
         binding.tvActiveCount.text = "${state.members.size} / ${state.maxPeers}"
         binding.tvPartyCode.text = state.partyCode
         binding.tvHostBadge.visibility = if (state.isSelfHost) View.VISIBLE else View.GONE
 
-        binding.btnMute.text = if (state.isMuted) "Unmute" else "Mute"
+        // Mute tile
+        binding.tvMuteLabel.text = if (state.isMuted) "Unmute" else "Mute"
         binding.btnMute.setBackgroundResource(if (state.isMuted) R.drawable.bg_pill_danger else R.drawable.bg_pill_neutral)
-        binding.btnMute.setTextColor(ContextCompat.getColor(this, if (state.isMuted) R.color.danger_red else R.color.text_primary))
+        binding.tvMuteLabel.setTextColor(if (state.isMuted) red else primary)
+        binding.ivMuteIcon.setImageResource(if (state.isMuted) R.drawable.ic_mic_off else R.drawable.ic_mic)
+        tintIcon(binding.ivMuteIcon, if (state.isMuted) red else primary)
 
-        binding.btnDeafen.text = if (state.isDeafened) "Undeafen" else "Deafen"
+        // Deafen tile
+        binding.tvDeafenLabel.text = if (state.isDeafened) "Undeafen" else "Deafen"
         binding.btnDeafen.setBackgroundResource(if (state.isDeafened) R.drawable.bg_pill_danger else R.drawable.bg_pill_neutral)
-        binding.btnDeafen.setTextColor(ContextCompat.getColor(this, if (state.isDeafened) R.color.danger_red else R.color.text_primary))
+        binding.tvDeafenLabel.setTextColor(if (state.isDeafened) red else primary)
+        binding.ivDeafenIcon.setImageResource(if (state.isDeafened) R.drawable.ic_headset_off else R.drawable.ic_headset)
+        tintIcon(binding.ivDeafenIcon, if (state.isDeafened) red else primary)
 
-        binding.btnToggleOverlay.text = if (state.overlayVisible) "Hide HUD" else "Show HUD"
+        // Overlay HUD tile
+        binding.tvOverlayLabel.text = if (state.overlayVisible) "Hide HUD" else "Show HUD"
         binding.btnToggleOverlay.setBackgroundResource(
             if (state.overlayVisible) R.drawable.bg_pill_active else R.drawable.bg_pill_neutral
         )
+        binding.tvOverlayLabel.setTextColor(if (state.overlayVisible) green else primary)
+        tintIcon(binding.ivOverlayIcon, if (state.overlayVisible) green else primary)
 
+        // Host lock control
         binding.btnLockParty.visibility = if (state.isSelfHost) View.VISIBLE else View.GONE
-        binding.btnLockParty.text = if (state.isLocked) "🔒 Unlock Party" else "🔓 Lock Party"
+        binding.tvLockLabel.text = if (state.isLocked) "Unlock" else "Lock Party"
+        binding.ivLockIcon.setImageResource(if (state.isLocked) R.drawable.ic_lock else R.drawable.ic_unlock)
 
         syncMemberRowsInPlace(state)
     }
 
     private fun renderDiscoveredLanParties(parties: List<DiscoveredLanParty>, isConnecting: Boolean) {
-        val key = parties.joinToString("|") { "${it.code}:${it.memberCount}:${it.locked}:${it.epoch}" } + "#$isConnecting"
+        val key = parties.joinToString("|") { "${it.code}:${it.hostName}:${it.memberCount}:${it.locked}:${it.epoch}" } + "#$isConnecting"
         if (key == lastLanKey) return
         lastLanKey = key
 
@@ -295,43 +461,43 @@ class MainActivity : AppCompatActivity() {
         container.removeAllViews()
         binding.tvLanEmpty.visibility = if (parties.isEmpty()) View.VISIBLE else View.GONE
 
+        val inflater = LayoutInflater.from(this)
+        val green = ContextCompat.getColor(this, R.color.accent_green)
+        val red = ContextCompat.getColor(this, R.color.danger_red)
+
         for (party in parties) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setBackgroundResource(R.drawable.bg_input)
-                setPadding(28, 22, 28, 22)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = 14 }
-            }
-            val label = TextView(this).apply {
-                text = "${party.code}  •  ${party.hostName} (${party.memberCount}/${party.maxPeers})" +
-                    if (party.locked) " 🔒" else ""
-                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
-                textSize = 13f
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val joinTag = TextView(this).apply {
-                text = if (party.locked) "LOCKED" else "JOIN"
-                setTextColor(
-                    ContextCompat.getColor(
-                        this@MainActivity,
-                        if (party.locked) R.color.danger_red else R.color.accent_green
-                    )
-                )
-                textSize = 12f
-                paint.isFakeBoldText = true
-            }
-            card.addView(label)
-            card.addView(joinTag)
-            if (!party.locked && !isConnecting) {
-                card.setOnClickListener {
-                    selectedMode = ConnectionMode.LAN
-                    joinParty(party.code, preferredHostIp = party.hostIp)
+            val row = inflater.inflate(R.layout.item_lan_party, container, false)
+            val icon = row.findViewById<ImageView>(R.id.lan_item_icon)
+            val codeTv = row.findViewById<TextView>(R.id.lan_item_code)
+            val subtitleTv = row.findViewById<TextView>(R.id.lan_item_subtitle)
+            val actionTv = row.findViewById<TextView>(R.id.lan_item_action)
+
+            codeTv.text = party.code
+            subtitleTv.text = "${party.hostName} • ${party.memberCount}/${party.maxPeers} players"
+            if (party.locked) {
+                icon.setImageResource(R.drawable.ic_lock)
+                tintIcon(icon, red)
+                actionTv.text = "LOCKED"
+                actionTv.setBackgroundResource(R.drawable.bg_pill_danger)
+                actionTv.setTextColor(red)
+                row.isEnabled = false
+                row.alpha = 0.72f
+            } else {
+                icon.setImageResource(R.drawable.ic_wifi)
+                tintIcon(icon, green)
+                actionTv.text = "JOIN"
+                actionTv.setBackgroundResource(R.drawable.bg_pill_active)
+                actionTv.setTextColor(green)
+                row.isEnabled = !isConnecting
+                row.alpha = if (isConnecting) 0.65f else 1.0f
+                if (!isConnecting) {
+                    row.setOnClickListener {
+                        selectedMode = ConnectionMode.LAN
+                        joinParty(party.code, preferredHostIp = party.hostIp)
+                    }
                 }
             }
-            container.addView(card)
+            container.addView(row)
         }
     }
 
@@ -364,14 +530,28 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindMemberRow(row: View, member: PeerMember, state: PartyUiState) {
         val isSelf = member.peerId == state.selfPeerId
+        val cardRoot = row.findViewById<View>(R.id.member_card_root)
+        val avatarTv = row.findViewById<TextView>(R.id.member_avatar)
         val dot = row.findViewById<View>(R.id.member_dot)
-        val crown = row.findViewById<TextView>(R.id.member_crown)
+        val crown = row.findViewById<ImageView>(R.id.member_crown)
         val nameTv = row.findViewById<TextView>(R.id.member_name)
         val statusTv = row.findViewById<TextView>(R.id.member_status)
         val kickBtn = row.findViewById<TextView>(R.id.member_kick)
         val volRow = row.findViewById<View>(R.id.member_volume_row)
         val volBar = row.findViewById<SeekBar>(R.id.member_volume_bar)
         val volLabel = row.findViewById<TextView>(R.id.member_volume_label)
+
+        cardRoot.setBackgroundResource(
+            if (member.isSpeaking) R.drawable.bg_card_speaking else R.drawable.bg_member_card
+        )
+
+        val colorRes = avatarColors[(member.peerId.hashCode() and 0x7fffffff) % avatarColors.size]
+        avatarTv.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, colorRes))
+        avatarTv.text = member.displayName
+            .trim()
+            .take(2)
+            .uppercase()
+            .ifEmpty { "P" }
 
         dot.setBackgroundResource(
             when {
@@ -382,12 +562,16 @@ class MainActivity : AppCompatActivity() {
         )
         crown.visibility = if (member.isHost) View.VISIBLE else View.GONE
         nameTv.text = if (isSelf) "${member.displayName} (You)" else member.displayName
-        statusTv.text = when {
-            member.isDeafened -> "Deafened"
-            member.isMuted -> "Muted"
-            member.isSpeaking -> "Speaking"
-            else -> ""
+
+        val statusPair = when {
+            member.isDeafened -> "Deafened" to R.color.danger_red
+            member.isMuted -> "Muted" to R.color.danger_red
+            member.isSpeaking -> "Speaking" to R.color.accent_green
+            member.isHost -> "Party host" to R.color.warn_amber
+            else -> "Connected" to R.color.text_muted
         }
+        statusTv.text = statusPair.first
+        statusTv.setTextColor(ContextCompat.getColor(this, statusPair.second))
 
         if (state.isSelfHost && !isSelf) {
             kickBtn.visibility = View.VISIBLE
@@ -430,27 +614,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun ensurePermissionsAndRun(action: () -> Unit) {
-        val needed = mutableListOf<String>()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.RECORD_AUDIO)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.BLUETOOTH_CONNECT)
-        }
-        if (needed.isEmpty()) {
-            action()
-        } else {
-            pendingAction = action
-            permissionLauncher.launch(needed.toTypedArray())
-        }
+    private fun tintIcon(view: ImageView, color: Int) {
+        ImageViewCompat.setImageTintList(view, ColorStateList.valueOf(color))
     }
 
     private fun canDrawOverlay(): Boolean =
@@ -470,12 +635,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateOverlayPermissionChip() {
         val ok = canDrawOverlay()
-        binding.btnOverlayPerm.text = if (ok) "Overlay: ON" else "Enable Overlay"
-        binding.btnOverlayPerm.setTextColor(
-            ContextCompat.getColor(this, if (ok) R.color.accent_green else R.color.warn_amber)
-        )
+        val color = ContextCompat.getColor(this, if (ok) R.color.accent_green else R.color.warn_amber)
+        binding.tvOverlayPermLabel.text = if (ok) "HUD Ready" else "Enable HUD"
+        binding.tvOverlayPermLabel.setTextColor(color)
+        tintIcon(binding.ivOverlayPermIcon, color)
         binding.btnOverlayPerm.setBackgroundResource(
             if (ok) R.drawable.bg_pill_active else R.drawable.bg_pill_neutral
         )
+    }
+
+    companion object {
+        private const val STATE_PENDING_CMD = "pending_cmd"
+        private const val STATE_PENDING_MODE = "pending_mode"
+        private const val STATE_PENDING_NAME = "pending_name"
+        private const val STATE_PENDING_URL = "pending_url"
+        private const val STATE_PENDING_CODE = "pending_code"
+        private const val STATE_PENDING_HOST_IP = "pending_host_ip"
     }
 }

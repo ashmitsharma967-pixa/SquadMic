@@ -95,11 +95,22 @@ class LanUdpVoiceEngine(
         if (!running.compareAndSet(false, true)) return
 
         try {
-            val sock = DatagramSocket(null).apply {
-                reuseAddress = true
-                bind(InetSocketAddress(LanSignalingClient.LAN_AUDIO_PORT))
-                trafficClass = 0xB8 // DSCP EF (low-latency voice QoS)
+            var boundSocket: DatagramSocket? = null
+            var lastBindError: Throwable? = null
+            repeat(3) { attempt ->
+                if (boundSocket != null) return@repeat
+                try {
+                    boundSocket = DatagramSocket(null).apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(LanSignalingClient.LAN_AUDIO_PORT))
+                        runCatching { trafficClass = 0xB8 } // DSCP EF (best-effort QoS)
+                    }
+                } catch (e: Throwable) {
+                    lastBindError = e
+                    if (attempt < 2) runCatching { Thread.sleep(120) }
+                }
             }
+            val sock = boundSocket ?: throw (lastBindError ?: IllegalStateException("UDP audio port busy"))
             udpSocket = sock
 
             val minRecBuf = AudioRecord.getMinBufferSize(
@@ -108,30 +119,28 @@ class LanUdpVoiceEngine(
                 AudioFormat.ENCODING_PCM_16BIT
             )
             if (minRecBuf <= 0) {
-                throw IllegalStateException("AudioRecord.getMinBufferSize failed: $minRecBuf")
+                throw IllegalStateException("Microphone buffer unavailable ($minRecBuf)")
             }
-            val record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                max(minRecBuf, FRAME_BYTES * 2)
-            )
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                record.release()
-                throw IllegalStateException("AudioRecord failed to initialize")
-            }
+            val recordBufSize = max(minRecBuf, FRAME_BYTES * 2)
+            val record = createAudioRecordWithFallback(recordBufSize)
+                ?: throw IllegalStateException("Microphone failed to initialize (check if another app is using it)")
             audioRecord = record
 
             val sessionId = record.audioSessionId
-            if (AcousticEchoCanceler.isAvailable()) {
-                aec = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+            runCatching {
+                if (AcousticEchoCanceler.isAvailable()) {
+                    aec = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+                }
             }
-            if (NoiseSuppressor.isAvailable()) {
-                ns = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+            runCatching {
+                if (NoiseSuppressor.isAvailable()) {
+                    ns = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+                }
             }
-            if (AutomaticGainControl.isAvailable()) {
-                agc = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+            runCatching {
+                if (AutomaticGainControl.isAvailable()) {
+                    agc = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+                }
             }
 
             val minPlayBuf = AudioTrack.getMinBufferSize(
@@ -140,29 +149,11 @@ class LanUdpVoiceEngine(
                 AudioFormat.ENCODING_PCM_16BIT
             )
             if (minPlayBuf <= 0) {
-                throw IllegalStateException("AudioTrack.getMinBufferSize failed: $minPlayBuf")
+                throw IllegalStateException("Speaker buffer unavailable ($minPlayBuf)")
             }
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setSampleRate(SAMPLE_RATE)
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(max(minPlayBuf, FRAME_BYTES * 3))
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                track.release()
-                throw IllegalStateException("AudioTrack failed to initialize")
-            }
+            val playBufSize = max(minPlayBuf, FRAME_BYTES * 3)
+            val track = createAudioTrackWithFallback(playBufSize)
+                ?: throw IllegalStateException("Audio output failed to initialize")
             audioTrack = track
 
             val exec = Executors.newFixedThreadPool(3)
@@ -174,6 +165,59 @@ class LanUdpVoiceEngine(
             release()
             throw t
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createAudioRecordWithFallback(bufferSize: Int): AudioRecord? {
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (source in sources) {
+            val rec = runCatching {
+                AudioRecord(
+                    source,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+            }.getOrNull() ?: continue
+            if (rec.state == AudioRecord.STATE_INITIALIZED) return rec
+            runCatching { rec.release() }
+        }
+        return null
+    }
+
+    private fun createAudioTrackWithFallback(bufferSize: Int): AudioTrack? {
+        val configs = arrayOf(
+            AudioAttributes.USAGE_VOICE_COMMUNICATION to AudioAttributes.CONTENT_TYPE_SPEECH,
+            AudioAttributes.USAGE_MEDIA to AudioAttributes.CONTENT_TYPE_SPEECH
+        )
+        for ((usage, content) in configs) {
+            val track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(usage)
+                            .setContentType(content)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(SAMPLE_RATE)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufferSize)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            }.getOrNull() ?: continue
+            if (track.state == AudioTrack.STATE_INITIALIZED) return track
+            runCatching { track.release() }
+        }
+        return null
     }
 
     override fun syncMembers(members: List<PeerMember>, selfPeerId: String) {

@@ -110,6 +110,25 @@ class OverlayController(
             val bubble = root.findViewById<View>(R.id.overlay_bubble)
             val panel = root.findViewById<View>(R.id.overlay_panel)
 
+            val secondaryTint = android.content.res.ColorStateList.valueOf(
+                androidx.core.content.ContextCompat.getColor(context, R.color.text_secondary)
+            )
+            val amberTint = android.content.res.ColorStateList.valueOf(
+                androidx.core.content.ContextCompat.getColor(context, R.color.warn_amber)
+            )
+            androidx.core.widget.ImageViewCompat.setImageTintList(
+                root.findViewById(R.id.overlay_btn_lock),
+                amberTint
+            )
+            androidx.core.widget.ImageViewCompat.setImageTintList(
+                root.findViewById(R.id.overlay_btn_open),
+                secondaryTint
+            )
+            androidx.core.widget.ImageViewCompat.setImageTintList(
+                root.findViewById(R.id.overlay_btn_collapse),
+                secondaryTint
+            )
+
             setupBubbleTouch(bubble, params)
             setupPanelActions(root)
 
@@ -175,8 +194,13 @@ class OverlayController(
             val anyoneSpeaking = state.isSelfSpeaking || state.members.any { it.isSpeaking }
 
             val bubbleBg = root.findViewById<View>(R.id.overlay_bubble_ring)
-            val bubbleIcon = root.findViewById<TextView>(R.id.overlay_bubble_icon)
+            val bubbleIcon = root.findViewById<android.widget.ImageView>(R.id.overlay_bubble_icon)
             val bubbleCount = root.findViewById<TextView>(R.id.overlay_bubble_count)
+
+            val green = androidx.core.content.ContextCompat.getColor(context, R.color.accent_green)
+            val red = androidx.core.content.ContextCompat.getColor(context, R.color.danger_red)
+            val amber = androidx.core.content.ContextCompat.getColor(context, R.color.warn_amber)
+            val primary = androidx.core.content.ContextCompat.getColor(context, R.color.text_primary)
 
             bubbleBg.setBackgroundResource(
                 when {
@@ -186,10 +210,22 @@ class OverlayController(
                     else -> R.drawable.bg_bubble_idle
                 }
             )
-            bubbleIcon.text = when {
-                state.isDeafened -> "🔇"
-                state.isMuted -> "🎙"
-                else -> "🎧"
+            when {
+                state.isDeafened -> {
+                    bubbleIcon.setImageResource(R.drawable.ic_headset_off)
+                    androidx.core.widget.ImageViewCompat.setImageTintList(bubbleIcon, android.content.res.ColorStateList.valueOf(amber))
+                }
+                state.isMuted -> {
+                    bubbleIcon.setImageResource(R.drawable.ic_mic_off)
+                    androidx.core.widget.ImageViewCompat.setImageTintList(bubbleIcon, android.content.res.ColorStateList.valueOf(red))
+                }
+                else -> {
+                    bubbleIcon.setImageResource(R.drawable.ic_headset)
+                    androidx.core.widget.ImageViewCompat.setImageTintList(
+                        bubbleIcon,
+                        android.content.res.ColorStateList.valueOf(if (anyoneSpeaking) green else primary)
+                    )
+                }
             }
             bubbleCount.text = "${state.members.size}/${state.maxPeers}"
 
@@ -202,28 +238,32 @@ class OverlayController(
 
             codeText.text = state.partyCode.ifEmpty { "------" }
             modeBadge.text = if (state.mode == ConnectionMode.LAN) "LAN" else "NET"
-            if (!state.statusMessage.isNullOrBlank()) {
+            val statusDisplay = state.statusMessage ?: state.voiceWarning
+            if (!statusDisplay.isNullOrBlank()) {
                 statusText.visibility = View.VISIBLE
-                statusText.text = state.statusMessage
+                statusText.text = statusDisplay
             } else {
                 statusText.visibility = View.GONE
             }
 
             lockBtn.visibility = if (state.isSelfHost) View.VISIBLE else View.GONE
-            lockBtn.alpha = if (state.isLocked) 1.0f else 0.55f
+            lockBtn.alpha = if (state.isLocked) 1.0f else 0.72f
             lockBtn.setImageResource(
-                if (state.isLocked) android.R.drawable.ic_lock_lock
-                else android.R.drawable.ic_lock_idle_lock
+                if (state.isLocked) R.drawable.ic_lock
+                else R.drawable.ic_unlock
             )
 
             muteBtn.text = if (state.isMuted) "Unmute" else "Mute"
             muteBtn.setBackgroundResource(
                 if (state.isMuted) R.drawable.bg_pill_danger else R.drawable.bg_pill_neutral
             )
+            muteBtn.setTextColor(if (state.isMuted) red else primary)
+
             deafenBtn.text = if (state.isDeafened) "Undeafen" else "Deafen"
             deafenBtn.setBackgroundResource(
                 if (state.isDeafened) R.drawable.bg_pill_danger else R.drawable.bg_pill_neutral
             )
+            deafenBtn.setTextColor(if (state.isDeafened) red else primary)
 
             val memberContainer = root.findViewById<LinearLayout>(R.id.overlay_member_list)
             syncMemberRowsInPlace(memberContainer, state)
@@ -268,7 +308,7 @@ class OverlayController(
             (210 * density).toInt(),
             (screenH - (185 * density).toInt()).coerceAtLeast((84 * density).toInt())
         )
-        val innerWidthPx = (260 * density).toInt()
+        val innerWidthPx = (258 * density).toInt()
         container.measure(
             View.MeasureSpec.makeMeasureSpec(innerWidthPx, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
@@ -282,7 +322,7 @@ class OverlayController(
         val isSelf = member.peerId == state.selfPeerId
         val speakingDot = row.findViewById<View>(R.id.overlay_member_dot)
         val nameTv = row.findViewById<TextView>(R.id.overlay_member_name)
-        val crownTv = row.findViewById<TextView>(R.id.overlay_member_crown)
+        val crownIv = row.findViewById<android.widget.ImageView>(R.id.overlay_member_crown)
         val statusTv = row.findViewById<TextView>(R.id.overlay_member_state)
         val kickBtn = row.findViewById<TextView>(R.id.overlay_member_kick)
         val volumeBar = row.findViewById<SeekBar>(R.id.overlay_member_volume)
@@ -296,7 +336,15 @@ class OverlayController(
         )
 
         nameTv.text = if (isSelf) "${member.displayName} (You)" else member.displayName
-        crownTv.visibility = if (member.isHost) View.VISIBLE else View.GONE
+        crownIv.visibility = if (member.isHost) View.VISIBLE else View.GONE
+        if (member.isHost) {
+            androidx.core.widget.ImageViewCompat.setImageTintList(
+                crownIv,
+                android.content.res.ColorStateList.valueOf(
+                    androidx.core.content.ContextCompat.getColor(context, R.color.warn_amber)
+                )
+            )
+        }
         statusTv.text = when {
             member.isDeafened -> "Deaf"
             member.isMuted -> "Muted"

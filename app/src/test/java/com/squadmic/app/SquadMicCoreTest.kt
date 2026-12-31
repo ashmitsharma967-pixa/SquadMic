@@ -172,4 +172,63 @@ class SquadMicCoreTest {
         assertTrue(manifest.contains("networkSecurityConfig=\"@xml/network_security_config\""))
         assertTrue(manifest.contains("dataExtractionRules=\"@xml/data_extraction_rules\""))
     }
+
+    @Test
+    fun defaultsAudit_lanModeFirstAndNoEmulatorIpDefault() {
+        val defaultState = com.squadmic.app.model.PartyUiState()
+        assertEquals(com.squadmic.app.model.ConnectionMode.LAN, defaultState.mode)
+        assertEquals(8, com.squadmic.app.model.PartyUiState.MAX_PEERS)
+        assertFalse(defaultState.isInParty)
+        assertEquals(null, defaultState.voiceWarning)
+
+        val prefsSource = File("src/main/java/com/squadmic/app/util/AppPrefs.kt").readText()
+        assertTrue(prefsSource.contains("getString(KEY_SERVER_URL, \"\")"))
+        assertTrue(prefsSource.contains("getString(KEY_LAST_MODE, \"LAN\")"))
+        assertTrue(prefsSource.contains("migrated_v2_lan_default"))
+    }
+
+    @Test
+    fun layoutAudit_allDrawablesExistAndNoEmojiUiClutter() {
+        val layoutDir = File("src/main/res/layout")
+        val drawableDir = File("src/main/res/drawable")
+        assertTrue(layoutDir.exists() && drawableDir.exists())
+
+        val drawableNames = drawableDir.listFiles()
+            ?.filter { it.isFile }
+            ?.map { it.nameWithoutExtension }
+            ?.toSet()
+            ?: emptySet()
+
+        val drawableRefRegex = Regex("@drawable/([a-zA-Z0-9_]+)")
+        val bannedEmojis = listOf("👑", "🔒", "🔓", "🎧", "🎙", "🔇")
+        val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        factory.isNamespaceAware = true
+        val builder = factory.newDocumentBuilder()
+
+        layoutDir.listFiles()
+            ?.filter { it.isFile && it.extension == "xml" }
+            ?.forEach { xml ->
+                // Must parse cleanly as valid XML
+                builder.parse(xml)
+                val text = xml.readText()
+                drawableRefRegex.findAll(text).forEach { match ->
+                    val name = match.groupValues[1]
+                    assertTrue("${xml.name} references missing drawable '$name'", name in drawableNames)
+                }
+                bannedEmojis.forEach { emoji ->
+                    assertFalse("${xml.name} contains raw emoji '$emoji'", text.contains(emoji))
+                }
+            }
+    }
+
+    @Test
+    fun signalingAudit_onPartyJoinedDecoupledFromBindTryCatch() {
+        val lanSource = File("src/main/java/com/squadmic/app/net/LanSignalingClient.kt").readText()
+        assertTrue(lanSource.contains("return@execute\n            }\n            listener.onPartyJoined(selfPeerId, snapshot)"))
+        val serviceSource = File("src/main/java/com/squadmic/app/service/VoiceChatService.kt").readText()
+        val connectedIdx = serviceSource.indexOf("status = ConnectionStatus.CONNECTED")
+        val engineStartIdx = serviceSource.indexOf("voiceEngine?.start(selfPeerId)")
+        assertTrue("Expected CONNECTED state update before voiceEngine.start()", connectedIdx in 1 until engineStartIdx)
+    }
 }
+

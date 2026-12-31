@@ -40,7 +40,7 @@ data class DiscoveredLanParty(
 
 data class PartyUiState(
     val status: ConnectionStatus = ConnectionStatus.IDLE,
-    val mode: ConnectionMode = ConnectionMode.INTERNET,
+    val mode: ConnectionMode = ConnectionMode.LAN,
     val partyCode: String = "",
     val selfPeerId: String = "",
     val hostPeerId: String = "",
@@ -52,6 +52,8 @@ data class PartyUiState(
     val isSelfSpeaking: Boolean = false,
     val overlayVisible: Boolean = false,
     val statusMessage: String? = null,
+    val isErrorStatus: Boolean = false,
+    val voiceWarning: String? = null,
     val members: List<PeerMember> = emptyList(),
     val discoveredLanParties: List<DiscoveredLanParty> = emptyList()
 ) {

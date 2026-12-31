@@ -1,17 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_root">#0B0F17</color>
-    <color name="bg_card">#141A26</color>
-    <color name="bg_card_elevated">#1B2333</color>
-    <color name="bg_overlay">#E6101520</color>
-    <color name="stroke_subtle">#253047</color>
-    <color name="accent_green">#22E58B</color>
-    <color name="accent_green_dim">#183A2E</color>
-    <color name="accent_blue">#4E8DFF</color>
-    <color name="danger_red">#FF5A5F</color>
-    <color name="danger_red_dim">#3D1C22</color>
+    <color name="bg_root">#090D14</color>
+    <color name="bg_card">#111824</color>
+    <color name="bg_card_elevated">#172030</color>
+    <color name="bg_card_speaking">#10231C</color>
+    <color name="bg_overlay">#ED0D131E</color>
+    <color name="stroke_subtle">#222F45</color>
+    <color name="stroke_overlay">#2C3C56</color>
+    <color name="accent_green">#1FE08B</color>
+    <color name="accent_green_dim">#122E23</color>
+    <color name="accent_blue">#4C8DFF</color>
+    <color name="accent_blue_dim">#162642</color>
+    <color name="danger_red">#FF5D6C</color>
+    <color name="danger_red_dim">#31171F</color>
     <color name="warn_amber">#F5B942</color>
-    <color name="text_primary">#F2F6FF</color>
-    <color name="text_secondary">#8E9AB5</color>
-    <color name="text_dark">#08120D</color>
+    <color name="warn_amber_dim">#2E2311</color>
+    <color name="text_primary">#F3F7FF</color>
+    <color name="text_secondary">#8FA0BC</color>
+    <color name="text_muted">#667691</color>
+    <color name="text_dark">#06150E</color>
+    <color name="ripple_light">#28FFFFFF</color>
+    <color name="ripple_dark">#2E06150E</color>
+    <color name="avatar_bg_1">#1D3557</color>
+    <color name="avatar_bg_2">#2B2D42</color>
+    <color name="avatar_bg_3">#1B4332</color>
+    <color name="avatar_bg_4">#4A2545</color>
+    <color name="avatar_bg_5">#3C2A21</color>
+    <color name="avatar_bg_6">#1E3A4C</color>
 </resources>

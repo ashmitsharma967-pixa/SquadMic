@@ -123,7 +123,7 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
     }
 
     private fun parseMode(raw: String?): ConnectionMode =
-        runCatching { ConnectionMode.valueOf(raw ?: "INTERNET") }.getOrDefault(ConnectionMode.INTERNET)
+        runCatching { ConnectionMode.valueOf(raw ?: "LAN") }.getOrDefault(ConnectionMode.LAN)
 
     private fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -141,7 +141,25 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
     ) {
         if (!hasRecordAudioPermission()) {
             PartyStore.update {
-                it.copy(status = ConnectionStatus.ERROR, statusMessage = "Microphone permission required.")
+                it.copy(
+                    status = ConnectionStatus.ERROR,
+                    mode = mode,
+                    isErrorStatus = true,
+                    statusMessage = "Microphone permission is required to host or join a party."
+                )
+            }
+            stopSelf()
+            return
+        }
+
+        if (mode == ConnectionMode.INTERNET && serverUrl.isBlank()) {
+            PartyStore.update {
+                it.copy(
+                    status = ConnectionStatus.ERROR,
+                    mode = mode,
+                    isErrorStatus = true,
+                    statusMessage = "Enter a wss:// server URL, or switch to Offline LAN mode."
+                )
             }
             stopSelf()
             return
@@ -156,16 +174,24 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
                 isMuted = false,
                 isDeafened = false,
                 isSelfSpeaking = false,
+                isErrorStatus = false,
+                voiceWarning = null,
                 statusMessage = if (mode == ConnectionMode.LAN) {
-                    if (joinCode == null) "Starting offline LAN party…" else "Finding LAN party $joinCode…"
+                    if (joinCode == null) "Starting Offline LAN party…" else "Finding LAN party $joinCode…"
                 } else {
                     if (joinCode == null) "Creating party…" else "Joining party $joinCode…"
                 }
             )
         }
-        if (!startForegroundWithNotification(PartyStore.state.value)) {
+        val fgsError = startForegroundWithNotification(PartyStore.state.value)
+        if (fgsError != null) {
             PartyStore.update {
-                it.copy(status = ConnectionStatus.ERROR, statusMessage = "Could not start voice service.")
+                it.copy(
+                    status = ConnectionStatus.ERROR,
+                    mode = mode,
+                    isErrorStatus = true,
+                    statusMessage = "Could not start voice service ($fgsError). Try again while SquadMic is open."
+                )
             }
             stopSelf()
             return
@@ -235,17 +261,19 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
     }
 
     private fun acquireVoiceEnvironment() {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        if (wakeLock == null) {
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SquadMic::VoiceWakeLock").apply {
-                setReferenceCounted(false)
-                acquire(6 * 60 * 60 * 1000L)
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (wakeLock == null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SquadMic::VoiceWakeLock").apply {
+                    setReferenceCounted(false)
+                    acquire(6 * 60 * 60 * 1000L)
+                }
             }
         }
         audioManager?.let { am ->
-            previousAudioMode = am.mode
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-            am.isMicrophoneMute = false
+            runCatching { previousAudioMode = am.mode }
+            runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
+            runCatching { am.isMicrophoneMute = false }
         }
     }
 
@@ -254,7 +282,7 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }
         wakeLock = null
-        audioManager?.let { am -> am.mode = previousAudioMode }
+        audioManager?.let { am -> runCatching { am.mode = previousAudioMode } }
     }
 
     private fun applyVolumes(members: List<PeerMember>): List<PeerMember> {
@@ -262,7 +290,7 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
     }
 
     private fun flashStatus(message: String, clearAfterMs: Long = 3000L) {
-        PartyStore.update { it.copy(statusMessage = message) }
+        PartyStore.update { it.copy(statusMessage = message, isErrorStatus = false) }
         mainHandler.postDelayed({
             PartyStore.update { state ->
                 if (state.statusMessage == message) state.copy(statusMessage = null) else state
@@ -283,9 +311,13 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
 
     override fun onPartyJoined(selfPeerId: String, snapshot: PartySnapshot) {
         val enrichedMembers = applyVolumes(snapshot.members)
-        voiceEngine?.start(selfPeerId)
-        voiceEngine?.syncMembers(enrichedMembers, selfPeerId)
+        val selfMember = enrichedMembers.firstOrNull { it.peerId == selfPeerId }
+        val mode = PartyStore.state.value.mode
+        val noLanNetwork = mode == ConnectionMode.LAN &&
+            selfMember?.isHost == true &&
+            (selfMember.hostAddress.isNullOrBlank() || selfMember.hostAddress == "127.0.0.1")
 
+        // Transition to CONNECTED first so users always see their party & code immediately
         PartyStore.update {
             it.copy(
                 status = ConnectionStatus.CONNECTED,
@@ -296,9 +328,29 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
                 maxPeers = snapshot.maxPeers,
                 isLocked = snapshot.locked,
                 members = enrichedMembers,
-                statusMessage = null
+                statusMessage = null,
+                isErrorStatus = false,
+                voiceWarning = if (noLanNetwork) {
+                    "No Wi-Fi or Hotspot detected. Connect friends to the same Wi-Fi or Hotspot to join."
+                } else null
             )
         }
+
+        // Start audio engine safely without tearing down the signaling party on OEM mic/audio quirks
+        val engineError = runCatching {
+            voiceEngine?.start(selfPeerId)
+            voiceEngine?.syncMembers(enrichedMembers, selfPeerId)
+        }.exceptionOrNull()
+
+        if (engineError != null) {
+            val detail = engineError.message?.takeIf { it.isNotBlank() } ?: engineError.javaClass.simpleName
+            PartyStore.update {
+                it.copy(
+                    voiceWarning = "Party created, but audio could not start ($detail). Close other mic apps and retry."
+                )
+            }
+        }
+
         pushStateToUiAndNotification()
 
         if (AppPrefs.isAutoOverlayEnabled(this) && overlay.canDrawOverlay()) {
@@ -309,7 +361,7 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
     override fun onMemberJoined(member: PeerMember, snapshot: PartySnapshot) {
         val enrichedMembers = applyVolumes(snapshot.members)
         val selfId = PartyStore.state.value.selfPeerId
-        voiceEngine?.onMemberJoined(member, selfId)
+        runCatching { voiceEngine?.onMemberJoined(member, selfId) }
         PartyStore.update {
             it.copy(
                 hostPeerId = snapshot.hostPeerId,
@@ -324,7 +376,7 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
     override fun onMemberLeft(peerId: String, reason: String, snapshot: PartySnapshot) {
         val departedName = PartyStore.state.value.members.firstOrNull { it.peerId == peerId }?.displayName ?: "Player"
         localVolumes.remove(peerId)
-        voiceEngine?.onMemberLeft(peerId)
+        runCatching { voiceEngine?.onMemberLeft(peerId) }
         val enrichedMembers = applyVolumes(snapshot.members)
         PartyStore.update {
             it.copy(
@@ -364,7 +416,7 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
                 members = state.members.map { it.copy(isHost = it.peerId == newHostPeerId) }
             )
         }
-        flashStatus(if (isMe) "You are now the host 👑" else "$newHostName is now host 👑", 4000L)
+        flashStatus(if (isMe) "You are now the host" else "$newHostName is now host", 4000L)
         pushStateToUiAndNotification()
     }
 
@@ -372,6 +424,7 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
         PartyStore.update {
             it.copy(
                 status = ConnectionStatus.MIGRATING_HOST,
+                isErrorStatus = false,
                 statusMessage = "Host left • switching to $newHostName…"
             )
         }
@@ -380,19 +433,29 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
 
     override fun onPartyLockChanged(locked: Boolean) {
         PartyStore.update { it.copy(isLocked = locked) }
-        flashStatus(if (locked) "Party locked 🔒" else "Party unlocked 🔓")
+        flashStatus(if (locked) "Party locked" else "Party unlocked")
         pushStateToUiAndNotification()
     }
 
     override fun onSignal(fromPeerId: String, signalType: String, payload: JSONObject) {
-        voiceEngine?.onSignal(fromPeerId, signalType, payload)
+        runCatching { voiceEngine?.onSignal(fromPeerId, signalType, payload) }
     }
 
     override fun onKicked(reason: String) {
         mainHandler.post {
+            val prevMode = PartyStore.state.value.mode
+            val prevLan = PartyStore.state.value.discoveredLanParties
             Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
             teardownSession(resetStatus = false)
-            PartyStore.update { PartyUiState(status = ConnectionStatus.ERROR, statusMessage = reason) }
+            PartyStore.update {
+                PartyUiState(
+                    status = ConnectionStatus.ERROR,
+                    mode = prevMode,
+                    isErrorStatus = true,
+                    statusMessage = reason,
+                    discoveredLanParties = prevLan
+                )
+            }
             stopForegroundSafely()
             stopSelf()
         }
@@ -403,12 +466,22 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
         mainHandler.post {
             Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
             if (!inParty) {
+                val prevMode = PartyStore.state.value.mode
+                val prevLan = PartyStore.state.value.discoveredLanParties
                 teardownSession(resetStatus = false)
-                PartyStore.update { PartyUiState(status = ConnectionStatus.ERROR, statusMessage = message) }
+                PartyStore.update {
+                    PartyUiState(
+                        status = ConnectionStatus.ERROR,
+                        mode = prevMode,
+                        isErrorStatus = true,
+                        statusMessage = message,
+                        discoveredLanParties = prevLan
+                    )
+                }
                 stopForegroundSafely()
                 stopSelf()
             } else {
-                PartyStore.update { it.copy(statusMessage = message) }
+                PartyStore.update { it.copy(statusMessage = message, isErrorStatus = true) }
                 pushStateToUiAndNotification()
             }
         }
@@ -417,10 +490,24 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
     override fun onDisconnected(reason: String) {
         mainHandler.post {
             val wasInParty = PartyStore.state.value.isInParty
+            val prevMode = PartyStore.state.value.mode
+            val prevLan = PartyStore.state.value.discoveredLanParties
             teardownSession(resetStatus = false)
             PartyStore.update {
-                if (wasInParty) PartyUiState(status = ConnectionStatus.ERROR, statusMessage = reason)
-                else PartyUiState()
+                if (wasInParty) {
+                    PartyUiState(
+                        status = ConnectionStatus.ERROR,
+                        mode = prevMode,
+                        isErrorStatus = true,
+                        statusMessage = reason,
+                        discoveredLanParties = prevLan
+                    )
+                } else {
+                    PartyUiState(
+                        mode = prevMode,
+                        discoveredLanParties = prevLan
+                    )
+                }
             }
             stopForegroundSafely()
             stopSelf()
@@ -591,22 +678,38 @@ class VoiceChatService : Service(), SignalingListener, VoiceEngineListener, Over
     // Foreground notification with quick controls
     // -------------------------------------------------------------------------
 
-    private fun startForegroundWithNotification(state: PartyUiState): Boolean {
+    private fun startForegroundWithNotification(state: PartyUiState): String? {
         val notification = buildNotification(state)
-        val ok = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                }
-                startForeground(NOTIFICATION_ID, notification, type)
-            } else {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return try {
                 startForeground(NOTIFICATION_ID, notification)
+                isForegroundActive = true
+                null
+            } catch (t: Throwable) {
+                isForegroundActive = false
+                t.javaClass.simpleName
             }
-        }.isSuccess
-        isForegroundActive = ok
-        return ok
+        }
+        val candidateTypes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            listOf(
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } else {
+            listOf(ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        }
+        var lastError: String? = null
+        for (type in candidateTypes) {
+            try {
+                startForeground(NOTIFICATION_ID, notification, type)
+                isForegroundActive = true
+                return null
+            } catch (t: Throwable) {
+                lastError = t.javaClass.simpleName
+            }
+        }
+        isForegroundActive = false
+        return lastError ?: "FGS_ERROR"
     }
 
     private fun stopForegroundSafely() {
